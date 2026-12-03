@@ -224,9 +224,11 @@ async def ops_status(session: AsyncSession = Depends(get_session)) -> dict:
     try:
         from database.repositories.portfolio_repository import PortfolioRepository
 
-        rows = await PortfolioRepository(session).list_all()
-        if rows:
-            pf_init = getattr(rows[0], "initial_capital", None)
+        live_pf = await PortfolioRepository(session).get_for_ops_deposited_status(
+            live_portfolio_id=settings.live_portfolio_id,
+        )
+        if live_pf is not None:
+            pf_init = getattr(live_pf, "initial_capital", None)
     except Exception:
         pf_init = None
     deposited = await get_deposited_base(portfolio_initial=pf_init)

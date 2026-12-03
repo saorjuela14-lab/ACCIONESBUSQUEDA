@@ -155,6 +155,9 @@ class Settings(BaseSettings):
     # portfolios.initial_capital and ops/status. Missing → fail-closed for buys.
     deposited_base_usd: float | None = None
     deposited_base_cache_ttl_seconds: int = 600
+    # Optional id of the LIVE desk portfolio for ops/status deposited_base comparison.
+    # Fallback (in code): name "Alpaca LIVE", then org_id "monarch". Never first-row order.
+    live_portfolio_id: str | None = None
 
     # Beta multi-asset paper (gold / forex ETF proxies / crypto) — isolated from firm LIVE equity
     multiasset_beta_enabled: bool = True
@@ -333,6 +336,14 @@ class Settings(BaseSettings):
         if value is None or value == "":
             return None
         return float(value)  # type: ignore[arg-type]
+
+    @field_validator("live_portfolio_id", mode="before")
+    @classmethod
+    def empty_live_portfolio_id(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
 
     @field_validator("report_times", mode="before")
     @classmethod
