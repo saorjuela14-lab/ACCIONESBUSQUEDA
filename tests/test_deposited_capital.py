@@ -224,8 +224,8 @@ async def test_ops_status_exposes_deposited_base_and_warning(monkeypatch):
         patch("apis.routes.ops.OpsFlagRepository", return_value=flags),
         patch("services.deposited_capital_service.get_deposited_base", AsyncMock(return_value=snap)),
         patch(
-            "database.repositories.portfolio_repository.PortfolioRepository.list_all",
-            AsyncMock(return_value=[SimpleNamespace(initial_capital=20.0)]),
+            "database.repositories.portfolio_repository.PortfolioRepository.get_for_ops_deposited_status",
+            AsyncMock(return_value=SimpleNamespace(initial_capital=20.0)),
         ),
     ):
         # ops_status imports get_deposited_base inside the function

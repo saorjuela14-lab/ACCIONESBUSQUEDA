@@ -64,6 +64,41 @@ class PortfolioRepository:
         result = await self._session.execute(q)
         return [self._to_entity(row) for row in result.scalars().all()]
 
+    async def get_for_ops_deposited_status(
+        self,
+        *,
+        live_portfolio_id: str | None = None,
+        live_name: str = "Alpaca LIVE",
+        live_org_id: str = "monarch",
+    ) -> Portfolio | None:
+        """Deterministic LIVE desk row for ops/status deposited_base comparison.
+
+        Order of preference (never depends on SQL row order):
+        1. Explicit LIVE_PORTFOLIO_ID / live_portfolio_id
+        2. Exact name match (prefer live_org_id, then stable id)
+        3. Any portfolio under live_org_id (stable by name, then id)
+        """
+        pid = (live_portfolio_id or "").strip()
+        if pid:
+            found = await self.get_by_id(pid)
+            if found is not None:
+                return found
+
+        rows = await self.list_all()
+        if not rows:
+            return None
+
+        named = [r for r in rows if (r.name or "").strip() == live_name]
+        if named:
+            named.sort(key=lambda p: (0 if p.org_id == live_org_id else 1, p.id or ""))
+            return named[0]
+
+        by_org = [r for r in rows if (r.org_id or "") == live_org_id]
+        if by_org:
+            by_org.sort(key=lambda p: ((p.name or ""), p.id or ""))
+            return by_org[0]
+        return None
+
     async def get_by_id(self, portfolio_id: str, org_id: str | None = None) -> Portfolio | None:
         q = select(PortfolioORM).where(PortfolioORM.id == portfolio_id)
         clause = self._org_clause(org_id)
