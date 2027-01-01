@@ -111,6 +111,14 @@ async def _recovery_svc(monkeypatch, *, last_payload: dict | None, market_open: 
     svc._run_autopilot = fake_run  # type: ignore[method-assign]
     monkeypatch.setattr("services.scheduler_service.is_market_open", lambda: market_open)
 
+    async def fake_resolve_market_open(**_kwargs):
+        return {"is_open": market_open, "source": "test"}
+
+    monkeypatch.setattr(
+        "utils.market_session.resolve_market_open",
+        fake_resolve_market_open,
+    )
+
     async def fake_sessions():
         yield object()
 

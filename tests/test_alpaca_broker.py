@@ -280,8 +280,9 @@ async def test_order_service_submit_one_maps_result():
 
     from utils.market_hours import US_EASTERN
 
-    # submit_one refuses buys after 16:00 ET — freeze inside the regular session.
+    # submit_one refuses buys after 16:00 ET / when Alpaca clock is closed.
     session_now = datetime(2026, 10, 2, 11, 0, tzinfo=US_EASTERN)
+    svc.get_clock = AsyncMock(return_value=MagicMock(is_open=True, next_open=None))
     with patch("utils.market_hours.now_et", return_value=session_now):
         result = await svc.submit_one(BrokerOrderRequest(symbol="F", qty=5))
     assert result.id == "o1"

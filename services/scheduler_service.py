@@ -302,8 +302,32 @@ class SchedulerService:
                     )
             break
 
+    async def _automation_window_open(self) -> bool:
+        """Broker-first trading-day gate; local hours 08:00–18:00 ET as window.
+
+        Falls back to local NYSE rules when Alpaca clock is unavailable.
+        """
+        try:
+            from utils.market_session import resolve_should_run_automation
+
+            resolved = await resolve_should_run_automation()
+            if not resolved.get("should_run"):
+                logger.info(
+                    "scheduler.automation_window_closed",
+                    source=resolved.get("source"),
+                    is_trading_day=resolved.get("is_trading_day"),
+                    local_should_run=resolved.get("local_should_run"),
+                )
+            return bool(resolved.get("should_run"))
+        except Exception as exc:
+            logger.warning(
+                "scheduler.automation_window_resolve_failed",
+                error=str(exc)[:200],
+            )
+            return should_run_automation()
+
     async def _run_autopilot(self) -> None:
-        if not should_run_automation():
+        if not await self._automation_window_open():
             return
         async for session in get_session():
             from services.autopilot_service import AutopilotService
@@ -323,7 +347,12 @@ class SchedulerService:
         Goes through ``_run_autopilot`` → ``AutopilotService.run`` so the same
         replica lease applies as the clock-aligned ticks.
         """
-        market_open = is_market_open()
+        try:
+            from utils.market_session import resolve_market_open
+
+            market_open = bool((await resolve_market_open()).get("is_open"))
+        except Exception:
+            market_open = is_market_open()
         last_at = None
         try:
             from database.repositories.ops_repository import OpsFlagRepository

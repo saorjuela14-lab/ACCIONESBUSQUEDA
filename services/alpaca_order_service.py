@@ -230,7 +230,23 @@ class AlpacaOrderService:
         return report
 
     async def get_clock(self) -> BrokerClock:
-        raw = await self._broker.get_clock()
+        import inspect
+
+        raw = self._broker.get_clock()
+        if inspect.isawaitable(raw):
+            raw = await raw
+        if isinstance(raw, BrokerClock):
+            return raw
+        if not isinstance(raw, dict):
+            # Test doubles / odd providers: prefer attribute access.
+            is_open = bool(getattr(raw, "is_open", False))
+            return BrokerClock(
+                is_open=is_open,
+                timestamp=_parse_dt(getattr(raw, "timestamp", None)),
+                next_open=_parse_dt(getattr(raw, "next_open", None)),
+                next_close=_parse_dt(getattr(raw, "next_close", None)),
+                raw={},
+            )
         return BrokerClock(
             is_open=bool(raw.get("is_open")),
             timestamp=_parse_dt(raw.get("timestamp")),
@@ -1072,6 +1088,28 @@ class AlpacaOrderService:
             return failed.model_copy(update={"error": why})
         if is_buy_side(req.side) and not eod_may_submit_orders():
             return failed.model_copy(update={"error": "after_regular_close_no_orders"})
+        if is_buy_side(req.side):
+            # Broker clock is authoritative for "session open now" (covers holidays
+            # and early closes). Never submit a live buy that Alpaca would queue
+            # until the next open. If the clock is unreachable, fall back to the
+            # local RTH rule already enforced via eod_may_submit_orders above.
+            try:
+                clock = await self.get_clock()
+                if not clock.is_open:
+                    return failed.model_copy(
+                        update={
+                            "error": "market_closed_no_queue",
+                            "raw": {
+                                "next_open": str(clock.next_open),
+                                "source": "alpaca_clock",
+                            },
+                        }
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "broker.clock_failed_buy_gate_local_fallback",
+                    error=str(exc)[:200],
+                )
         if is_buy_side(req.side) and not self._broker.paper:
             gate_err = await self._live_buy_central_gates(
                 settings, skip_daily_cap=bool(skip_daily_cap)
@@ -1332,15 +1370,28 @@ class AlpacaOrderService:
             except Exception as exc:
                 warnings.append(f"VaR/beta metrics falló ({exc})")
 
+        market_closed_no_queue = False
+        clock_next_open = None
         try:
             clock = await self.get_clock()
             if not clock.is_open and not request.dry_run:
+                market_closed_no_queue = True
+                clock_next_open = clock.next_open
                 warnings.append(
-                    "Mercado cerrado ahora — si Alpaca acepta la orden, búscala en "
-                    f"Orders/Activity (pending). next_open={clock.next_open}."
+                    "Mercado cerrado (Alpaca clock) — buys bloqueados para no "
+                    f"dejar órdenes en cola hasta next_open={clock.next_open}."
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            if not request.dry_run:
+                # Clock down: do not blanket-block buys; per-line local
+                # eod_may_submit_orders still applies below.
+                warnings.append(
+                    f"Alpaca clock no disponible — buys usan regla local RTH ({exc})."
+                )
+                logger.warning(
+                    "broker.clock_failed_execute_local_fallback",
+                    error=str(exc)[:200],
+                )
 
         submitted: list[BrokerOrderResult] = []
         failed: list[BrokerOrderResult] = []
@@ -1351,6 +1402,19 @@ class AlpacaOrderService:
 
         for line in request.lines:
             if is_buy_side(line.side) and not request.dry_run:
+                if market_closed_no_queue:
+                    failed.append(
+                        BrokerOrderResult(
+                            symbol=line.ticker.upper(),
+                            qty=line.shares,
+                            side=line.side,
+                            type=line.order_type,
+                            status="failed",
+                            error="market_closed_no_queue",
+                            raw={"next_open": str(clock_next_open)},
+                        )
+                    )
+                    continue
                 if allow_entry is not None:
                     try:
                         lease_ok = await allow_entry()
