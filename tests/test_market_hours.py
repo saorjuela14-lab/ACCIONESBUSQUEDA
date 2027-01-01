@@ -79,7 +79,7 @@ def test_labor_day_2026_is_closed():
     labor = datetime(2026, 9, 7, 12, 0, tzinfo=ET)
     assert is_trading_day(labor) is False
     assert should_run_automation(labor) is False
-    assert market_holiday_name(labor) == "Labor Day"
+    assert market_holiday_name(labor) == "Labor Day (Día del Trabajo)"
     assert market_holiday_name(datetime(2026, 9, 5, 12, 0, tzinfo=ET)) is None  # Saturday
 
 

@@ -8,12 +8,20 @@ Why broker-first for *is the session open now*:
 - Alpaca also flips ``is_open`` after early closes (13:00 ET), which the local
   helper does not model.
 
+Important clock ambiguity: after the regular (or early) close, Alpaca advances
+``next_open`` / ``next_close`` to the *next* session. That looks identical to a
+holiday/weekend payload, so we must not treat "next_* on another day" as
+"today is not a session". In that case we return ``None`` and fall back to
+local ``is_trading_day`` (or a calendar API) so Autopilot keeps 16:00–18:00 ET
+cycles on session days.
+
 Local rules remain the source for holiday *names* (CEO briefings) and the
 offline / broker-down fallback for ``is_trading_day`` / automation windows.
 """
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -27,6 +35,7 @@ from utils.market_hours import (
 )
 
 ET = ZoneInfo("America/New_York")
+BROKER_CLOCK_TIMEOUT_S = 5.0
 
 
 def _as_et(value: datetime | str | None) -> datetime | None:
@@ -51,7 +60,14 @@ def trading_day_from_clock(
 ) -> bool | None:
     """Infer whether *today* (ET) is a session day from Alpaca clock fields.
 
-    Returns None when the payload is too incomplete to decide.
+    Returns:
+      - True when the clock clearly shows a session today (open, or next_open /
+        next_close dated today — e.g. pre-market).
+      - None when the payload is incomplete *or* ambiguous after the close
+        (``is_open=false`` and next_* already point at a later session). Callers
+        must then use local ``is_trading_day`` / calendar.
+      - Never returns False from next_* alone: that pattern matches both
+        holidays and post-close trading days.
     """
     now_et = (now or datetime.now(ET)).astimezone(ET)
     today = now_et.date()
@@ -65,18 +81,22 @@ def trading_day_from_clock(
         return True
     if n_close is not None and n_close.date() == today:
         return True
-    return False
+    # Closed + next session on another day → holiday *or* post-close. Ambiguous.
+    return None
 
 
 async def resolve_broker_clock() -> dict[str, Any] | None:
-    """Fetch Alpaca clock when configured; None if unavailable."""
+    """Fetch Alpaca clock when configured; None if unavailable.
+
+    Uses a short timeout so a hung broker does not stall Autopilot gates.
+    """
     try:
         from services.alpaca_order_service import AlpacaOrderService
 
         svc = AlpacaOrderService()
         if not svc.is_configured():
             return None
-        clock = await svc.get_clock()
+        clock = await asyncio.wait_for(svc.get_clock(), timeout=BROKER_CLOCK_TIMEOUT_S)
         return {
             "is_open": bool(getattr(clock, "is_open", False)),
             "next_open": getattr(clock, "next_open", None),
@@ -108,7 +128,12 @@ async def resolve_market_open(*, now: datetime | None = None) -> dict[str, Any]:
 
 
 async def resolve_trading_day(*, now: datetime | None = None) -> dict[str, Any]:
-    """Prefer broker clock inference; fall back to local NYSE holiday rules."""
+    """Broker clock when decisive; otherwise local NYSE holiday rules.
+
+    After the close Alpaca moves next_open/next_close to the next session, so
+    the clock alone cannot tell a holiday from a finished trading day. In that
+    ambiguous case we keep the local ``is_trading_day`` answer.
+    """
     log_calendar_coverage_warning(as_of=now)
     local = is_trading_day(now)
     clock = await resolve_broker_clock()
@@ -119,13 +144,20 @@ async def resolve_trading_day(*, now: datetime | None = None) -> dict[str, Any]:
             next_close=clock.get("next_close"),
             now=now,
         )
-        if inferred is not None:
+        if inferred is True:
             return {
-                "is_trading_day": inferred,
+                "is_trading_day": True,
                 "source": "alpaca_clock",
                 "clock": clock,
                 "local_is_trading_day": local,
             }
+        # inferred is None (ambiguous post-close / holiday) → local decides.
+        return {
+            "is_trading_day": local,
+            "source": "local_after_clock_ambiguous",
+            "clock": clock,
+            "local_is_trading_day": local,
+        }
     return {
         "is_trading_day": local,
         "source": "local_fallback",
@@ -135,16 +167,17 @@ async def resolve_trading_day(*, now: datetime | None = None) -> dict[str, Any]:
 
 
 async def resolve_should_run_automation(*, now: datetime | None = None) -> dict[str, Any]:
-    """Automation window: trading day (broker-first) ∩ local 08:00–18:00 ET hours.
+    """Automation window: trading day (broker when decisive) ∩ 08:00–18:00 ET.
 
-    Hours stay local (broker has no extended-hours flag). Holiday/weekend comes
-    from broker when available so Autopilot does not spin on closed days.
+    Hours stay local (broker has no extended-hours flag). Holidays come from
+    local rules when the clock is ambiguous after the close, so Autopilot still
+    runs 16:00–18:00 ET on session days (including early-close afternoons).
     """
     day = await resolve_trading_day(now=now)
     if not day["is_trading_day"]:
         hours_ok = False
     elif day.get("source") == "alpaca_clock" and not day.get("local_is_trading_day"):
-        # Broker says session day but local rules disagree — still honor the
+        # Broker definitive session day but local rules disagree — honor the
         # extended desk window with wall-clock hours only.
         dt = now or datetime.now(US_EASTERN)
         t = dt.astimezone(US_EASTERN).time()

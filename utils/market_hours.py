@@ -41,7 +41,7 @@ HOLIDAY_LABELS_ES: dict[str, str] = {
     "memorial": "Memorial Day",
     "juneteenth": "Juneteenth",
     "independence": "Día de la Independencia",
-    "labor": "Labor Day",
+    "labor": "Labor Day (Día del Trabajo)",
     "thanksgiving": "Acción de Gracias",
     "christmas": "Navidad",
 }

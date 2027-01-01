@@ -1091,7 +1091,8 @@ class AlpacaOrderService:
         if is_buy_side(req.side):
             # Broker clock is authoritative for "session open now" (covers holidays
             # and early closes). Never submit a live buy that Alpaca would queue
-            # until the next open.
+            # until the next open. If the clock is unreachable, fall back to the
+            # local RTH rule already enforced via eod_may_submit_orders above.
             try:
                 clock = await self.get_clock()
                 if not clock.is_open:
@@ -1105,9 +1106,9 @@ class AlpacaOrderService:
                         }
                     )
             except Exception as exc:
-                # Fail closed for buys when the clock cannot be read.
-                return failed.model_copy(
-                    update={"error": f"clock_failed_no_queue:{exc}"}
+                logger.warning(
+                    "broker.clock_failed_buy_gate_local_fallback",
+                    error=str(exc)[:200],
                 )
         if is_buy_side(req.side) and not self._broker.paper:
             gate_err = await self._live_buy_central_gates(
@@ -1382,9 +1383,15 @@ class AlpacaOrderService:
                 )
         except Exception as exc:
             if not request.dry_run:
-                # Fail closed on buys when clock is unreachable.
-                market_closed_no_queue = True
-                warnings.append(f"Alpaca clock no disponible — buys bloqueados ({exc}).")
+                # Clock down: do not blanket-block buys; per-line local
+                # eod_may_submit_orders still applies below.
+                warnings.append(
+                    f"Alpaca clock no disponible — buys usan regla local RTH ({exc})."
+                )
+                logger.warning(
+                    "broker.clock_failed_execute_local_fallback",
+                    error=str(exc)[:200],
+                )
 
         submitted: list[BrokerOrderResult] = []
         failed: list[BrokerOrderResult] = []
