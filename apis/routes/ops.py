@@ -234,6 +234,11 @@ async def ops_status(session: AsyncSession = Depends(get_session)) -> dict:
     deposited = await get_deposited_base(portfolio_initial=pf_init)
     deposited_payload = deposited_base_status(deposited)
     warnings = list(deposited_payload.get("warnings") or [])
+    from utils.market_hours import log_calendar_coverage_warning
+
+    market_calendar = log_calendar_coverage_warning()
+    if market_calendar.get("warning"):
+        warnings.append(market_calendar["warning"])
     return {
         "kill_switch": ks.model_dump(mode="json"),
         "firm_autonomy": settings.firm_autonomy,
@@ -261,6 +266,7 @@ async def ops_status(session: AsyncSession = Depends(get_session)) -> dict:
         "live_submit_fail_pause": settings.live_submit_fail_pause,
         "deposited_base": deposited_payload,
         "deposited_brake_pct": settings.deposited_brake_pct,
+        "market_calendar": market_calendar,
         "warnings": warnings,
         "app_env": settings.app_env,
         "trading_mode": trading_mode_label(settings),
